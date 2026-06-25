@@ -1,0 +1,77 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  Extension-Kit Builder  (BOFs for AdaptixC2)
+# ═══════════════════════════════════════════════════════════════════════════
+#  Produces compiled .x64.o BOFs + the extension-kit.axs loader script.
+#  Artefacts are dropped into /extension-kit-dist, which the compose service
+#  mounts out to ./ext-kit-dist/ on the host.
+#
+#  On the client machine:
+#    Main menu → AxScript → Script Manager → Load New → extension-kit.axs
+# ═══════════════════════════════════════════════════════════════════════════
+
+FROM ubuntu:24.04 AS builder
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Adaptix docs require the -posix variants of mingw for BOF building,
+# plus mingw-w64-tools for the windres/dlltool helpers some BOFs invoke.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        git \
+        make \
+        gcc \
+        g++ \
+        binutils \
+        g++-mingw-w64-x86-64-posix \
+        gcc-mingw-w64-x86-64-posix \
+        mingw-w64-tools \
+        file \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+ARG EXTKIT_REF=main
+RUN git clone https://github.com/Adaptix-Framework/Extension-Kit.git /src && \
+    cd /src && git checkout ${EXTKIT_REF} && \
+    echo "Built from Extension-Kit ref: $(git rev-parse HEAD)"
+
+# Workaround for the known nanodump cross-arch strip bug on non-x86_64 hosts.
+# Upstream issue: Extension-Kit #129. Only matters if docker host is arm64,
+# but harmless on amd64 so we apply unconditionally.
+RUN if [ -f /src/Creds-BOF/nanodump/Makefile ]; then \
+        sed -i 's|x86_64-w64-mingw32-strip --strip-all scripts/restore_signature|strip --strip-all scripts/restore_signature|g' \
+            /src/Creds-BOF/nanodump/Makefile || true; \
+    fi
+
+# Build every BOF category.  Some subdirs may fail on exotic hosts — don't
+# let one bad BOF kill the whole kit; log and continue.
+RUN set -eux; \
+    cd /src; \
+    for dir in */; do \
+        if [ -f "${dir}Makefile" ]; then \
+            echo "═══ Building ${dir} ═══"; \
+            (cd "${dir}" && make) || echo "!!! ${dir} failed to build — continuing"; \
+        fi; \
+    done; \
+    # Sanity: we want at least SOME .x64.o artefacts to exist.
+    COUNT="$(find . -name '*.x64.o' | wc -l)"; \
+    echo "Compiled BOF object count: ${COUNT}"; \
+    test "${COUNT}" -gt 0
+
+# Stage everything into /extension-kit-dist for the compose volume copy-out.
+RUN mkdir -p /extension-kit-dist && \
+    cp -r /src/* /extension-kit-dist/ && \
+    # Drop build caches / hidden dirs from the shipped kit.
+    find /extension-kit-dist -name ".git*" -exec rm -rf {} + 2>/dev/null || true
+
+# ────────────────────────────────────────────────────────────────────────────
+# Minimal final stage — just holds the built artefacts for volume copy-out.
+# ────────────────────────────────────────────────────────────────────────────
+FROM alpine:3.20 AS dist
+
+RUN apk add --no-cache coreutils
+
+COPY --from=builder /extension-kit-dist /extension-kit-dist
+
+# Default CMD copies artefacts to the mounted output volume.
+CMD ["sh", "-c", "mkdir -p /out && cp -r /extension-kit-dist/. /out/ && echo '[+] Extension-Kit artefacts copied to /out' && ls /out | head"]

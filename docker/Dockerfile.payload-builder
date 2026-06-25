@@ -1,0 +1,64 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  Payload Builder  —  Compile C#/C++ runners on Linux, no Windows VM needed
+# ═══════════════════════════════════════════════════════════════════════════
+#  Tools included:
+#    • mcs (Mono C# compiler) — compiles .cs → Windows PE (.exe/.dll)
+#    • x86_64-w64-mingw32-gcc / -g++ — native Windows C/C++ binaries
+#    • python3 — for running the AES/XOR encoders on shellcode
+#    • msbuild-compatible csproj handling via Mono
+#
+#  Usage (from host):
+#    docker compose run --rm payload-builder compile-cs /payloads/shellcode_runners/04_process_hollowing.cs
+#    docker compose run --rm payload-builder encode-aes  /input/agent.bin -p MyPass
+# ═══════════════════════════════════════════════════════════════════════════
+
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PATH="/usr/local/bin:${PATH}"
+
+# Mono + mingw + python.
+#   ca-certificates-mono — required for any compiled .NET runner that uses HTTPS
+#   mono-complete → includes mcs, xbuild, and MSBuild (no separate 'msbuild'
+#                   package on Debian/Ubuntu; it's part of mono-devel/complete)
+#   g++-mingw-w64-x86-64-posix — the -posix variant (not win32) for BOFs
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        ca-certificates-mono \
+        curl \
+        wget \
+        git \
+        make \
+        mono-complete \
+        mono-devel \
+        mono-xbuild \
+        mingw-w64 \
+        g++-mingw-w64 \
+        g++-mingw-w64-x86-64-posix \
+        gcc-mingw-w64-x86-64-posix \
+        binutils-mingw-w64 \
+        python3 \
+        python3-pip \
+        xxd \
+        file \
+        vim-tiny \
+ && rm -rf /var/lib/apt/lists/*
+
+# Seed Mono's cert store so HTTPS works inside compiled .NET runners.
+RUN cert-sync /etc/ssl/certs/ca-certificates.crt || true
+
+WORKDIR /work
+
+# Ship helper scripts inside the image so users can do `docker run ... compile-cs …`
+COPY docker/scripts/compile-cs.sh     /usr/local/bin/compile-cs
+COPY docker/scripts/compile-win.sh    /usr/local/bin/compile-win
+COPY docker/scripts/encode-shellcode.sh /usr/local/bin/encode-shellcode
+RUN chmod +x /usr/local/bin/compile-cs /usr/local/bin/compile-win /usr/local/bin/encode-shellcode
+
+# Health check: prove the toolchain actually works at image build time.
+RUN mcs --version && \
+    x86_64-w64-mingw32-gcc --version | head -1 && \
+    python3 --version && \
+    echo "=== Payload builder toolchain verified ==="
+
+CMD ["/bin/bash"]

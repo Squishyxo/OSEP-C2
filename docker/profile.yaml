@@ -1,0 +1,82 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  AdaptixC2 server profile  —  OSEP Toolkit (Docker)
+# ═══════════════════════════════════════════════════════════════════════════
+#  Mount point in container:  /app/profile.yaml  (read-only)
+#  Editable on host at:        docker/profile.yaml
+#
+#  CHANGE THE PASSWORD BEFORE USE ON A REAL ENGAGEMENT.
+# ═══════════════════════════════════════════════════════════════════════════
+
+Teamserver:
+  # 0.0.0.0 = accept client connections from any interface.
+  # Lock to 127.0.0.1 if you only run the client on the same box.
+  interface: "0.0.0.0"
+  port: 4321
+  endpoint: "/endpoint"
+
+  # CHANGE ME — used by the client to authenticate.
+  password: "OSEP_Docker_2026!"
+
+  # true  = simple password auth (any username accepted)
+  # false = operators dict below is enforced
+  only_password: true
+
+  operators:
+    admin:     "AdminP@ss123"
+    operator1: "Op1P@ss456"
+
+  # Certs are auto-generated on first run by the entrypoint.
+  # Resolved via symlink /app/server.rsa.{crt,key} → /app/data/…
+  cert: "server.rsa.crt"
+  key:  "server.rsa.key"
+
+  access_token_live_hours:  12
+  refresh_token_live_hours: 168
+
+  # ─── Extenders loaded at startup ─────────────────────────────────────────
+  # These are the compiled .so plugins baked into the runtime image at
+  # /app/extenders/.  Names match Adaptix upstream's dist/extenders/ layout.
+  # Comment out any you don't need to shrink attack surface.
+  extenders:
+    - "extenders/beacon_listener_http/config.yaml"
+    - "extenders/beacon_listener_smb/config.yaml"
+    - "extenders/beacon_listener_tcp/config.yaml"
+    - "extenders/beacon_agent/config.yaml"
+    - "extenders/gopher_listener_tcp/config.yaml"
+    - "extenders/gopher_agent/config.yaml"
+
+  # AxScripts auto-loaded at startup.  Uncomment after building Extension-Kit
+  # — compose mounts ./ext-kit-dist at /app/extension-kit read-only.
+  # axscripts:
+  #   - "/app/extension-kit/extension-kit.axs"
+
+# ─── HTTP server tuning (affects BeaconHTTP listener behaviour) ────────────
+HttpServer:
+  error:
+    status: 404
+    headers:
+      Content-Type: "text/html; charset=UTF-8"
+      Server:       "nginx/1.18.0"
+      X-Powered-By: "PHP/7.4.3"
+    page: "404page.html"
+  http:
+    max_header_bytes:         8192
+    read_header_timeout_sec:  10
+    read_timeout_sec:         30
+    write_timeout_sec:        30
+    idle_timeout_sec:         120
+    request_timeout_sec:      300
+    request_timeout_message:  "504 Gateway Timeout"
+    disable_keep_alives:      false
+    enable_http2:             false
+
+Logging:
+  level:        "info"
+  file:         "/app/data/adaptix.log"
+  max_size_mb:  100
+  max_backups:  3
+  max_age_days: 30
+
+Database:
+  path:                  "/app/data/adaptix.db"
+  backup_interval_hours: 24

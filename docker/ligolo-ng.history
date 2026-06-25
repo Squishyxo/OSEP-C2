@@ -1,0 +1,18 @@
+session
+autoroute
+session
+autoroute
+session
+autoroute
+exit
+session
+autoroute
+exit
+session
+autoroute
+start --tun learningfreefal
+session 1
+session
+autoroute
+session
+autoroute

@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(pip show *)",
+      "Bash(gem list *)",
+      "Bash(command -v xfreerdp3)",
+      "Bash(command -v ligolo-ng)",
+      "Bash(apt-cache show *)",
+      "Bash(python3 *)",
+      "Bash(chmod +x *)",
+      "Bash(grep *)",
+      "Bash(awk *)",
+      "Bash(docker run *)",
+      "Bash(ip *)"
+    ]
+  }
+}

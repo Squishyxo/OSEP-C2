@@ -1,0 +1,160 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  OSEP Toolkit — Docker Compose
+# ═══════════════════════════════════════════════════════════════════════════
+#  Services (invoked via `--profile <name>`):
+#     --profile build-server-ext  →  build server+extenders, dump to dist/
+#     --profile build-client      →  build Qt client,       dump to client-dist/
+#     --profile build-ext-kit     →  build Extension-Kit,   dump to ext-kit-dist/
+#     --profile runtime           →  RUN the adaptix server (default)
+#     --profile payload           →  shell into payload-builder
+#
+#  Typical first-run sequence:
+#     ./scripts/build-all.sh          # builds all 3 images, extracts binaries
+#     ./scripts/start-server.sh       # boots the team server (host networking)
+#     ./scripts/start-client.sh       # runs the native client binary
+#
+#  Networking note:
+#     The server runs with network_mode: host so listener callbacks reach it
+#     on any port you configure WITHOUT needing to re-edit port mappings.
+# ═══════════════════════════════════════════════════════════════════════════
+
+name: osep-toolkit
+
+services:
+
+  # ──────────────────────────────────────────────────────────────────────
+  # BUILD: server + extenders (one-shot, copies artefacts to ./dist/)
+  # ──────────────────────────────────────────────────────────────────────
+  build-server-ext:
+    profiles: ["build-server-ext", "build-all"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.adaptix
+      target: build-server-ext
+      args:
+        ADAPTIX_REF: ${ADAPTIX_REF:-main}
+    container_name: osep-build-server-ext
+    volumes:
+      - ./dist:/out
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        mkdir -p /out
+        cp /app/dist/adaptixserver /out/
+        cp /app/dist/ssl_gen.sh /out/
+        cp /app/dist/profile.yaml /out/
+        cp /app/dist/404page.html /out/
+        cp -r /app/dist/extenders /out/
+        echo "[+] Server + extenders copied to ./dist/"
+        ls -la /out
+
+  # ──────────────────────────────────────────────────────────────────────
+  # BUILD: Qt client (one-shot, extracts binary to ./client-dist/)
+  # ──────────────────────────────────────────────────────────────────────
+  build-client:
+    profiles: ["build-client", "build-all"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.adaptix
+      target: build-client
+      args:
+        ADAPTIX_REF: ${ADAPTIX_REF:-main}
+    container_name: osep-build-client
+    volumes:
+      - ./client-dist:/out
+    command:
+      - sh
+      - -c
+      - |
+        set -eu
+        cp -r /client-dist/. /out/
+        echo "[+] Client binary copied to ./client-dist/"
+        ls -la /out
+
+  # ──────────────────────────────────────────────────────────────────────
+  # BUILD: Extension-Kit (BOFs) — one-shot, copies to ./ext-kit-dist/
+  # ──────────────────────────────────────────────────────────────────────
+  build-ext-kit:
+    profiles: ["build-ext-kit", "build-all"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.extension-kit
+      args:
+        EXTKIT_REF: ${EXTKIT_REF:-main}
+    container_name: osep-build-ext-kit
+    volumes:
+      - ./ext-kit-dist:/out
+
+  # ──────────────────────────────────────────────────────────────────────
+  # RUNTIME: Adaptix team server (host networking, restart on crash)
+  # ──────────────────────────────────────────────────────────────────────
+  adaptix-server:
+    profiles: ["runtime", "server"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.adaptix
+      target: runtime
+      args:
+        ADAPTIX_REF: ${ADAPTIX_REF:-main}
+    image: osep-toolkit/adaptix-server:latest
+    container_name: osep-adaptix-server
+    network_mode: host
+    volumes:
+      # Persistent data (SQLite DB, logs, uploaded beacons)
+      - ./data:/app/data
+      # Editable profile — overrides the baked-in default
+      - ./profile.yaml:/app/profile.yaml:ro
+      # Decoy 404 page shown to non-beacons probing the HTTP listener
+      - ./404page.html:/app/404page.html:ro
+      # Extension-Kit mounted read-only into the server container in case
+      # you want to load axs files from a server-side path.
+      - ./ext-kit-dist:/app/extension-kit:ro
+    environment:
+      - TZ=${TZ:-UTC}
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+        reservations:
+          cpus: "0.5"
+          memory: 512M
+
+  # ──────────────────────────────────────────────────────────────────────
+  # PAYLOAD BUILDER: interactive shell w/ Mono + mingw + encoders
+  # ──────────────────────────────────────────────────────────────────────
+  payload-builder:
+    profiles: ["payload"]
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.payload-builder
+    image: osep-toolkit/payload-builder:latest
+    container_name: osep-payload-builder
+    volumes:
+      - ../payloads:/payloads
+      - ./payload-output:/output
+      - ./payload-input:/input
+      # build-aes — one-shot AES encode + patch + compile helper.
+      # Bind-mounted (read-only) so edits to the host script are picked up
+      # immediately on the next container run, no image rebuild needed.
+      - ./scripts/auto-build.py:/usr/local/bin/build-aes:ro
+      # build-all — interactive multi-payload builder (Tests 5/6/13/18/22).
+      - ./scripts/build-all.py:/usr/local/bin/build-all:ro
+    # Use host networking so build-all can detect the real Kali interfaces
+    # (tun0/eth0) instead of just the docker bridge. No ports are bound by
+    # this service, so this only affects what `ip addr show` returns.
+    network_mode: host
+    working_dir: /payloads
+    stdin_open: true
+    tty: true
+    environment:
+      - TERM=xterm-256color
+    # Don't restart — this is a tool, not a daemon.
+    restart: "no"
+
+volumes:
+  adaptix-data:
+    driver: local

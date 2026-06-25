@@ -1,0 +1,46 @@
+agent:
+    deadbeefcafe:
+        autobind: false
+        interface: ligolo
+interface:
+    eagergalvatron:
+        routes:
+            - 172.16.209.181/24
+    learningfreefal:
+        routes:
+            - 172.16.157.164/24
+    ligolo:
+        routes:
+            - 172.16.157.164/24
+    ligolo1:
+        routes:
+            - 172.16.157.155/24
+    ligolosample:
+        routes:
+            - 10.254.0.0/24
+            - 10.255.0.0/24
+    smashingazrael:
+        routes:
+            - 172.16.157.164/24
+web:
+    behindreverseproxy: false
+    corsallowedorigin:
+        - http://127.0.0.1:8080
+    debug: false
+    enabled: false
+    enableui: false
+    listen: 127.0.0.1:8080
+    logfile: ui.log
+    secret: 75b04cfd4911ec2379b668742b2bf1118da192984c8b01e0440b1f7a727ed709
+    tls:
+        alloweddomains: []
+        autocert: false
+        certfile: ""
+        enabled: false
+        keyfile: ""
+        selfcert: false
+        selfcertdomain: ligolo
+    trustedproxies:
+        - 127.0.0.1
+    users:
+        ligolo: $argon2id$v=19$m=32768,t=3,p=4$KjqSSEnCn3nYK3ZcNX9UBA$fXkdrAF5g9QXyD7vukCkNXdmXbaXh+kOQGQvKONVH8w

@@ -1,0 +1,214 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  AdaptixC2 — Multi-Stage Dockerfile  (OSEP Toolkit Edition)
+# ═══════════════════════════════════════════════════════════════════════════
+#  Targets:
+#     build-server        → compiles adaptixserver binary
+#     build-extenders     → compiles extender plugins (listeners + agents)
+#     build-server-ext    → server + extenders in one shot
+#     build-client        → compiles Qt GUI client, extracts binary
+#     runtime             → minimal image to RUN the server
+# ═══════════════════════════════════════════════════════════════════════════
+#  Based on the pattern used by Adaptix-Framework/AdaptixC2 upstream.
+#  Pinned to golang 1.25.4 per current Adaptix requirements.
+# ═══════════════════════════════════════════════════════════════════════════
+
+# ────────────────────────────────────────────────────────────────────────────
+# STAGE 1: base-builder — shared toolchain for server + extenders
+# ────────────────────────────────────────────────────────────────────────────
+FROM ubuntu:24.04 AS base-builder
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    GOLANG_VERSION=1.25.4 \
+    PATH="/usr/local/go/bin:${PATH}"
+
+# Install build dependencies.  mingw-w64 is required by extenders
+# (they emit Windows shellcode/PE artefacts); make + gcc + g++ for server.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        wget \
+        git \
+        make \
+        gcc \
+        g++ \
+        mingw-w64 \
+        g++-mingw-w64 \
+        build-essential \
+        pkg-config \
+        libssl-dev \
+        openssl \
+ && rm -rf /var/lib/apt/lists/*
+
+# Install Go 1.25.4 (exact version Adaptix currently requires).
+RUN ARCH="$(dpkg --print-architecture)" && \
+    case "$ARCH" in \
+        amd64) GOARCH=amd64 ;; \
+        arm64) GOARCH=arm64 ;; \
+        *) echo "Unsupported arch: $ARCH" && exit 1 ;; \
+    esac && \
+    wget -q "https://go.dev/dl/go${GOLANG_VERSION}.linux-${GOARCH}.tar.gz" -O /tmp/go.tgz && \
+    tar -C /usr/local -xzf /tmp/go.tgz && \
+    rm /tmp/go.tgz && \
+    go version
+
+# Patched Go toolchain for Windows 7 Gopher-agent targets.
+# Optional — only used when someone builds a win7 gopher payload.
+RUN git clone --depth 1 https://github.com/Adaptix-Framework/go-win7 /usr/lib/go-win7 || true
+
+WORKDIR /app
+
+# Clone Adaptix at build time (pin to specific commit via ADAPTIX_REF ARG).
+ARG ADAPTIX_REF=main
+RUN git clone https://github.com/Adaptix-Framework/AdaptixC2.git /app && \
+    cd /app && git checkout ${ADAPTIX_REF} && \
+    echo "Built from Adaptix ref: $(git rev-parse HEAD)"
+
+# Prime the Go module cache (faster rebuilds).
+RUN cd /app && \
+    (cd AdaptixServer 2>/dev/null && go mod download) || true
+
+# ────────────────────────────────────────────────────────────────────────────
+# STAGE 2: build-server — server binary only
+# ────────────────────────────────────────────────────────────────────────────
+FROM base-builder AS build-server
+
+RUN cd /app && make server && \
+    ls -la dist/ && \
+    test -f dist/adaptixserver
+
+# ────────────────────────────────────────────────────────────────────────────
+# STAGE 3: build-extenders — listener + agent plugins
+# ────────────────────────────────────────────────────────────────────────────
+FROM base-builder AS build-extenders
+
+RUN cd /app && make extenders && \
+    ls -la dist/extenders/ && \
+    test -d dist/extenders
+
+# ────────────────────────────────────────────────────────────────────────────
+# STAGE 4: build-server-ext — server + extenders together (default build path)
+# ────────────────────────────────────────────────────────────────────────────
+FROM base-builder AS build-server-ext
+
+RUN cd /app && make server && make extenders && \
+    ls -la dist/ && \
+    test -f dist/adaptixserver && \
+    test -d dist/extenders
+
+# ────────────────────────────────────────────────────────────────────────────
+# STAGE 5: build-client — Qt GUI client (binary extracted to host via volume)
+# ────────────────────────────────────────────────────────────────────────────
+# NOTE: uses ubuntu:25.04 (plucky), NOT 24.04. Adaptix main requires Qt 6.6+
+# for QEvent::DevicePixelRatioChange and similar. Ubuntu 24.04 only ships
+# Qt 6.4.2; 25.04 ships 6.8.3 which matches what Adaptix upstream builds
+# against. The produced binary links against Qt 6.8 — Kali (trixie-based)
+# ships Qt 6.8+ too, so `start-client.sh` on the host works fine.
+FROM ubuntu:25.04 AS build-client
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Qt6 + cmake + build tools. cmake from apt on 24.04 is 3.28+.
+# Package list taken verbatim from Adaptix upstream pre_install_linux_all.sh
+# (CLIENT_DEPENDENCIES array) — kept in lockstep with upstream so Qt version
+# mismatches and missing private headers are avoided.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        wget \
+        git \
+        gcc \
+        g++ \
+        build-essential \
+        make \
+        cmake \
+        mingw-w64 \
+        g++-mingw-w64 \
+        libssl-dev \
+        libxkbcommon-dev \
+        qt6-base-dev \
+        qt6-base-private-dev \
+        qt6-websockets-dev \
+        qt6-declarative-dev \
+        qt6-svg-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+ARG ADAPTIX_REF=main
+RUN git clone https://github.com/Adaptix-Framework/AdaptixC2.git /app && \
+    cd /app && git checkout ${ADAPTIX_REF}
+
+RUN cd /app && make client && \
+    ls -la dist/ && \
+    test -f dist/AdaptixClient
+
+# Stage the client artefacts in a known path the compose service copies out.
+RUN mkdir -p /client-dist && \
+    cp /app/dist/AdaptixClient /client-dist/ && \
+    # Some Qt deployments drop extra resource dirs — copy anything non-binary too.
+    find /app/dist -maxdepth 1 -type d -not -path /app/dist -exec cp -r {} /client-dist/ \; 2>/dev/null || true
+
+# ────────────────────────────────────────────────────────────────────────────
+# STAGE 6: runtime — minimal image to actually RUN the server
+# ────────────────────────────────────────────────────────────────────────────
+FROM ubuntu:24.04 AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    TZ=UTC \
+    GOLANG_VERSION=1.25.4 \
+    PATH="/usr/local/go/bin:${PATH}"
+
+# Runtime deps: openssl (cert gen), ca-certs, netbase for proper
+# service-name resolution in the beacon listener.
+# ALSO: mingw-w64 + Go — Adaptix compiles agents ON-DEMAND when
+# an operator hits "Generate" in the client.  Without these the
+# server shells out to x86_64-w64-mingw32-g++ / go and fails.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        openssl \
+        netbase \
+        tzdata \
+        wget \
+        make \
+        gcc \
+        g++ \
+        mingw-w64 \
+        g++-mingw-w64 \
+ && rm -rf /var/lib/apt/lists/*
+
+# Install Go (must match the version used to build the server + extenders).
+RUN ARCH="$(dpkg --print-architecture)" && \
+    case "$ARCH" in \
+        amd64) GOARCH=amd64 ;; \
+        arm64) GOARCH=arm64 ;; \
+        *) echo "Unsupported arch: $ARCH" && exit 1 ;; \
+    esac && \
+    wget -q "https://go.dev/dl/go${GOLANG_VERSION}.linux-${GOARCH}.tar.gz" -O /tmp/go.tgz && \
+    tar -C /usr/local -xzf /tmp/go.tgz && \
+    rm /tmp/go.tgz && \
+    go version
+
+# Patched Go for Windows 7 gopher targets (optional).
+COPY --from=base-builder /usr/lib/go-win7 /usr/lib/go-win7
+
+WORKDIR /app
+
+# Pull the compiled artefacts from the server-ext build stage.
+COPY --from=build-server-ext /app/dist/adaptixserver    /app/adaptixserver
+COPY --from=build-server-ext /app/dist/extenders        /app/extenders
+COPY --from=build-server-ext /app/dist/ssl_gen.sh       /app/ssl_gen.sh
+COPY --from=build-server-ext /app/dist/404page.html     /app/404page.html
+
+# Default profile (compose mounts /app/profile.yaml read-only over this).
+COPY --from=build-server-ext /app/dist/profile.yaml     /app/profile.yaml.default
+
+# Entrypoint handles first-run cert generation + profile fallback.
+COPY docker/scripts/server-entrypoint.sh /usr/local/bin/server-entrypoint.sh
+RUN chmod +x /usr/local/bin/server-entrypoint.sh /app/adaptixserver /app/ssl_gen.sh
+
+# Data dir (SQLite DB, logs, uploaded files) — volume mount this.
+RUN mkdir -p /app/data && chmod 755 /app/data
+
+EXPOSE 4321/tcp
+
+ENTRYPOINT ["/usr/local/bin/server-entrypoint.sh"]
+CMD ["-profile", "/app/profile.yaml"]
